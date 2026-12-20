@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en-GB">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <!-- No connect-src or form-action: the page cannot send scanned data anywhere. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <title>QR scan test</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      body {
+        font: 1rem/1.5 system-ui, sans-serif;
+        margin: 0 auto;
+        max-width: 32rem;
+        padding: 1rem;
+      }
+      h1 {
+        font-size: 1.4rem;
+        margin: 0 0 0.5rem;
+      }
+      button {
+        background: transparent;
+        border: 1px solid #8886;
+        border-radius: 0.5rem;
+        color: inherit;
+        font: inherit;
+        margin: 0.5rem 0;
+        min-height: 3rem;
+        width: 100%;
+      }
+      #start {
+        background: #0b57d0;
+        color: #fff;
+      }
+      video {
+        border-radius: 0.5rem;
+        display: block;
+        max-height: 65vh;
+        object-fit: cover;
+        width: 100%;
+      }
+      .error {
+        color: #d93025;
+      }
+      ol {
+        padding-left: 1.5rem;
+      }
+      li {
+        margin: 0.75rem 0;
+        overflow-wrap: anywhere;
+      }
+      small {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>QR scan test</h1>
+    <p id="status" role="status">
+      Scans are shown here only. Nothing is saved or sent.
+    </p>
+    <video id="video" muted playsinline hidden></video>
+    <button id="start" type="button">Start scanning</button>
+    <button id="torch" type="button" aria-pressed="false" hidden>Light</button>
+    <ol id="results" reversed></ol>
+
+    <script>
+      'use strict';
+
+      const video = document.getElementById('video');
+      const startButton = document.getElementById('start');
+      const torchButton = document.getElementById('torch');
+      const statusMessage = document.getElementById('status');
+      const results = document.getElementById('results');
+      const DETECT_PAUSE_MS = 50;
+
+      let stream;
+      let session = 0;
+
+      function showStatus(message, isError = false) {
+        statusMessage.textContent = message;
+        statusMessage.classList.toggle('error', isError);
+      }
+
+      async function createDetector() {
+        const formats =
+          'BarcodeDetector' in window
+            ? await BarcodeDetector.getSupportedFormats()
+            : [];
+        if (!formats.includes('qr_code')) {
+          throw new Error(
+            'This browser has no built-in QR code detector. Use Chrome on Android'
+          );
+        }
+        return new BarcodeDetector({ formats: ['qr_code'] });
+      }
+
+      function stop() {
+        session++;
+        stream?.getTracks().forEach((track) => track.stop());
+        stream = undefined;
+        video.srcObject = null;
+        video.hidden = true;
+        torchButton.hidden = true;
+        torchButton.setAttribute('aria-pressed', 'false');
+        startButton.textContent = 'Start scanning';
+      }
+
+      function showResults(codes, seconds) {
+        for (const { rawValue } of codes) {
+          const item = document.createElement('li');
+          const time = document.createElement('small');
+          time.textContent = `Read in ${seconds.toFixed(1)} seconds`;
+          // An empty value means the code was found but does not hold text.
+          item.append(rawValue || '(not text)', time);
+          results.prepend(item);
+        }
+        navigator.vibrate?.(100);
+        showStatus(
+          codes.length === 1 ? 'QR code read.' : `${codes.length} codes read.`
+        );
+      }
+
+      async function start() {
+        stop();
+        const current = session;
+        showStatus('Starting camera...');
+        try {
+          const detector = await createDetector();
+          const opened = await navigator.mediaDevices.getUserMedia({
+            audio: false,
+            video: {
+              facingMode: 'environment',
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+            },
+          });
+          if (current !== session) {
+            opened.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          stream = opened;
+          startButton.textContent = 'Stop';
+          video.srcObject = opened;
+          video.hidden = false;
+          await video.play();
+
+          const capabilities =
+            opened.getVideoTracks()[0].getCapabilities?.() ?? {};
+          torchButton.hidden = !capabilities.torch;
+          showStatus('Point the camera at a QR code.');
+
+          const startedAt = performance.now();
+          while (current === session) {
+            const codes = await detector.detect(video);
+            if (current !== session) return;
+            if (codes.length) {
+              stop();
+              showResults(codes, (performance.now() - startedAt) / 1000);
+              return;
+            }
+            await new Promise((resolve) =>
+              setTimeout(resolve, DETECT_PAUSE_MS)
+            );
+          }
+        } catch (error) {
+          if (current !== session) return;
+          stop();
+          showStatus(`Could not scan: ${error.message}.`, true);
+        }
+      }
+
+      startButton.addEventListener('click', () => {
+        if (stream) {
+          stop();
+          showStatus('Stopped.');
+        } else {
+          start();
+        }
+      });
+
+      torchButton.addEventListener('click', async () => {
+        const on = torchButton.getAttribute('aria-pressed') !== 'true';
+        try {
+          await stream
+            ?.getVideoTracks()[0]
+            .applyConstraints({ advanced: [{ torch: on }] });
+          torchButton.setAttribute('aria-pressed', String(on));
+        } catch (error) {
+          showStatus(`The light did not work: ${error.message}`, true);
+        }
+      });
+
+      // Release the camera when the page is hidden.
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && stream) {
+          stop();
+          showStatus('Stopped.');
+        }
+      });
+    </script>
+  </body>
+</html>
