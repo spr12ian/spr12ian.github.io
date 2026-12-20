@@ -4,12 +4,12 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="robots" content="noindex" />
-    <!-- No connect-src or form-action: the page cannot send scanned data anywhere. -->
+    <!-- No connect-src or form-action: scans leave only by opening APP_URL. -->
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'"
     />
-    <title>QR scan test</title>
+    <title>Scan a QR code</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -54,27 +54,22 @@
       .error {
         color: #d93025;
       }
-      ol {
-        padding-left: 1.5rem;
-      }
-      li {
-        margin: 0.75rem 0;
+      #choices button {
         overflow-wrap: anywhere;
-      }
-      small {
-        display: block;
+        padding: 0.6rem 1rem;
+        text-align: left;
       }
     </style>
   </head>
   <body>
-    <h1>QR scan test</h1>
+    <h1>Scan a QR code</h1>
     <p id="status" role="status">
-      Scans are shown here only. Nothing is saved or sent.
+      Opens the code in a private app. Nothing is stored on this page.
     </p>
     <video id="video" muted playsinline hidden></video>
     <button id="start" type="button">Start scanning</button>
     <button id="torch" type="button" aria-pressed="false" hidden>Light</button>
-    <ol id="results" reversed></ol>
+    <div id="choices"></div>
 
     <script>
       'use strict';
@@ -83,7 +78,10 @@
       const startButton = document.getElementById('start');
       const torchButton = document.getElementById('torch');
       const statusMessage = document.getElementById('status');
-      const results = document.getElementById('results');
+      const choices = document.getElementById('choices');
+      // Private: Google only lets its owner open it.
+      const APP_URL =
+        'https://script.google.com/macros/s/AKfycbyO6T9jcoNGhCZkurWOUeVCBJ8zEUceYrw4HV-pKZ2xg6lTIeUlrI03CYv1RcXETJ3iNg/exec';
       const DETECT_PAUSE_MS = 50;
 
       let stream;
@@ -118,23 +116,47 @@
         startButton.textContent = 'Start scanning';
       }
 
-      function showResults(codes, seconds) {
-        for (const { rawValue } of codes) {
-          const item = document.createElement('li');
-          const time = document.createElement('small');
-          time.textContent = `Read in ${seconds.toFixed(1)} seconds`;
-          // An empty value means the code was found but does not hold text.
-          item.append(rawValue || '(not text)', time);
-          results.prepend(item);
-        }
+      /** Pass the data in the fragment, which browsers do not send to servers. */
+      function openInApp(data) {
+        const bytes = new TextEncoder().encode(data);
+        const encoded = btoa(String.fromCharCode(...bytes))
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+        showStatus('QR code read. Opening...');
+        location.assign(`${APP_URL}#scan=${encoded}`);
+      }
+
+      function handleCodes(codes) {
         navigator.vibrate?.(100);
-        showStatus(
-          codes.length === 1 ? 'QR code read.' : `${codes.length} codes read.`
+        // Data that is not text arrives empty or with replacement characters.
+        const values = [...new Set(codes.map((code) => code.rawValue))].filter(
+          (value) => value && !value.includes('\uFFFD')
         );
+        if (values.length === 0) {
+          showStatus(
+            'This QR code does not hold text. Use "Take a photo" in the app.',
+            true
+          );
+        } else if (values.length === 1) {
+          openInApp(values[0]);
+        } else {
+          showStatus('More than one QR code read. Choose one.');
+          choices.replaceChildren(
+            ...values.map((value) => {
+              const button = document.createElement('button');
+              button.type = 'button';
+              button.textContent = value;
+              button.addEventListener('click', () => openInApp(value));
+              return button;
+            })
+          );
+        }
       }
 
       async function start() {
         stop();
+        choices.replaceChildren();
         const current = session;
         showStatus('Starting camera...');
         try {
@@ -162,13 +184,12 @@
           torchButton.hidden = !capabilities.torch;
           showStatus('Point the camera at a QR code.');
 
-          const startedAt = performance.now();
           while (current === session) {
             const codes = await detector.detect(video);
             if (current !== session) return;
             if (codes.length) {
               stop();
-              showResults(codes, (performance.now() - startedAt) / 1000);
+              handleCodes(codes);
               return;
             }
             await new Promise((resolve) =>
@@ -210,6 +231,9 @@
           showStatus('Stopped.');
         }
       });
+
+      // The app links here with #start, so scanning begins straight away.
+      if (location.hash === '#start') start();
     </script>
   </body>
 </html>
